@@ -3,6 +3,8 @@
 // Hardware mapping from 78/xiaozhi-esp32/main/boards/spotpear/sp-esp32-s3-1.28-box/config.h.
 
 #include <Arduino.h>
+#include <Wire.h>
+#include <Preferences.h>
 #include <Arduino_GFX_Library.h>
 #include "emotion.h"
 #include "eye_engine.h"
@@ -61,6 +63,7 @@ static void showLabel(const char* label, int16_t y, uint8_t size, uint16_t color
 
 // Lumo's existing presets were designed for 466x466. Scale all dimensions;
 // the separate helko_eye_engine.cpp also scales the heart sprite and motion.
+static uint16_t selectedColor = 0x7DFF;
 static EyeParams spotpearPreset(Emotion e) {
   EyeParams p = presetFor(e);
   constexpr float k = 0.49f;
@@ -70,7 +73,7 @@ static EyeParams spotpearPreset(Emotion e) {
   p.vertical_off = static_cast<int16_t>(p.vertical_off * k);
   p.color_bg = 0x0000;
   if (e != Emotion::ANGRY && e != Emotion::LOVE) {
-    p.color_eye = 0x7DFF; // Professional soft cyan, RGB565
+    p.color_eye = selectedColor; // Professional soft cyan, RGB565
   }
   return p;
 }
@@ -88,6 +91,7 @@ static void applyEmotion(Emotion e, bool snap = false) {
 static void enterVisualSleep() {
   if (asleep) return;
   asleep = true;
+  analogWrite(hw::LCD_BACKLIGHT, 255);
   // This is display/animation standby, NOT ESP32 deep sleep.
   // GPIO0 remains readable and can wake the interface reliably.
   canvas->fillScreen(0x0000);
@@ -101,7 +105,7 @@ static void enterVisualSleep() {
 
 static void wakeVisualSleep() {
   if (!asleep) return;
-  digitalWrite(hw::LCD_BACKLIGHT, LOW);
+  analogWrite(hw::LCD_BACKLIGHT, 90);
   panel->displayOn();
   asleep = false;
   last_interaction_ms = millis();
@@ -131,6 +135,70 @@ static void longPress() {
     enterVisualSleep();
   }
   last_interaction_ms = millis();
+}
+
+static bool touchAvailable = false;
+static bool touching = false;
+static bool menu = false;
+static uint32_t touchStart = 0;
+static uint32_t touchPoll = 0;
+static uint8_t brightness = 65;
+static uint8_t palette = 0;
+static Preferences prefs;
+static const uint16_t colors[] = {0x7DFF, 0xFFFF, 0x07E0, 0xF81F};
+
+static void setBrightness() {
+  analogWrite(hw::LCD_BACKLIGHT, asleep ? 255 : 255 - brightness * 255 / 100);
+}
+static bool touchRead(uint8_t reg, uint8_t* data, uint8_t n) {
+  Wire.beginTransmission(0x15);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom((uint8_t)0x15, n) != n) return false;
+  for (uint8_t i=0;i<n;i++) data[i]=Wire.read();
+  return true;
+}
+static void initTouch() {
+  pinMode(6, OUTPUT); digitalWrite(6, LOW); delay(5);
+  digitalWrite(6, HIGH); delay(50);
+  pinMode(12, INPUT_PULLUP);
+  Wire.begin(11,7,100000);
+  Wire.setTimeOut(20);
+  uint8_t id=0;
+  touchAvailable=touchRead(0xA3,&id,1) && id!=0 && id!=255;
+  Serial.printf("[helko] CST816D: %s ID=%02X\n",touchAvailable?"detectado":"no detectado",id);
+}
+static void drawMenu() {
+  canvas->fillScreen(0);
+  showLabel("AJUSTES",43,2,0xFFFF);
+  char buf[32];
+  snprintf(buf,sizeof(buf),"Brillo %u%%",brightness);
+  showLabel(buf,86,2,0x7DFF);
+  showLabel("Color",126,2,colors[palette]);
+  showLabel("Volver",166,2,0xFFFF);
+  canvas->flush();
+}
+static void pollTouch(uint32_t now) {
+  if (!touchAvailable || now-touchPoll<30) return;
+  touchPoll=now;
+  uint8_t b[5];
+  if (!touchRead(2,b,5)) { touching=false; return; }
+  bool down=(b[0]!=255 && (b[0]&1));
+  static int y=0;
+  if (down && !touching) {
+    touching=true; touchStart=now;
+    y=((b[3]&15)<<8)|b[4];
+  } else if (!down && touching) {
+    touching=false; last_interaction_ms=now;
+    if (asleep) { wakeVisualSleep(); setBrightness(); return; }
+    if (now-touchStart>=650) { menu=!menu; if(menu)drawMenu(); return; }
+    if(menu) {
+      if(y<110) { brightness=brightness>=100?25:brightness+15; if(brightness>100)brightness=100; prefs.putUChar("bright",brightness);setBrightness(); }
+      else if(y<155) { palette=(palette+1)%4; prefs.putUChar("palette",palette); selectedColor=colors[palette]; applyEmotion(Emotion::NEUTRAL,true); }
+      else menu=false;
+      if(menu)drawMenu();
+    } else shortPress();
+  }
 }
 
 static void pollButton(uint32_t now) {
@@ -166,7 +234,7 @@ void setup() {
     Serial.println("[helko] FATAL: GC9A01 canvas initialization failed");
     while (true) delay(1000);
   }
-  panel->invertDisplay(true);
+  panel->invertDisplay(false);
   canvas->fillScreen(0x0000);
   showLabel("HELKO", 94, 4, 0x7DFF);
   showLabel("INICIANDO", 144, 2, 0x7BEF);
@@ -174,6 +242,12 @@ void setup() {
   digitalWrite(hw::LCD_BACKLIGHT, LOW);
   delay(850);
 
+  prefs.begin("helko",false);
+  brightness=constrain(prefs.getUChar("bright",65),25,100);
+  palette=prefs.getUChar("palette",0)%4;
+  selectedColor=colors[palette];
+  setBrightness();
+  initTouch();
   eyes.begin();
   applyEmotion(Emotion::NEUTRAL, true);
   eyes.blink();
@@ -186,6 +260,8 @@ void setup() {
 void loop() {
   const uint32_t now = millis();
   pollButton(now);
+  pollTouch(now);
+  if(menu && !asleep) { delay(10); return; }
 
   if (!asleep && static_cast<uint32_t>(now - last_interaction_ms) >= SLEEP_TIMEOUT_MS) {
     enterVisualSleep();

@@ -41,7 +41,7 @@ CO5300/Waveshare firmware to this SpotPear board.
 
 From GitHub Actions, run the workflow **Helko SpotPear visual firmware**.
 A successful run produces an artifact named **helko-spotpear-visual-alpha**
-containing firmware.bin, bootloader.bin, partitions.bin.
+containing firmware.bin, bootloader.bin, partitions.bin, boot_app0.bin, flash-addresses.txt and SHA256SUMS.
 
 For local developer builds (optional):
 \`\`\`sh
@@ -54,13 +54,13 @@ pio run --project-conf platformio-helko.ini -e helko_spotpear
 not been tested on hardware yet. Keep a valid full 16 MB original flash backup
 and verify the SHA-256 checksum before proceeding.
 
-First inspect the GitHub Actions build logs and confirm the three BIN files
+First inspect the GitHub Actions build logs and confirm the four BIN files
 exist. Then, if the board has been independently confirmed as SpotPear ESP32-S3
 1.28 BOX, bootloader and partition table use the typical ESP32-S3 offsets:
 
 \`\`\`sh
 python -m esptool --chip esp32s3 --port /dev/cu.usbmodem101 write-flash \
-  0x0 bootloader.bin 0x8000 partitions.bin 0x10000 firmware.bin
+  0x0 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 firmware.bin
 \`\`\`
 
 These offsets must also be verified against the **actual build flash command**

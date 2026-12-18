@@ -1,0 +1,45 @@
+name: Helko SpotPear visual firmware
+
+on:
+  push:
+    branches:
+      - helko/spotpear-visual-v1
+  pull_request:
+    paths:
+      - "src/**"
+      - "platformio-helko.ini"
+      - ".github/workflows/helko-spotpear.yml"
+  workflow_dispatch:
+
+jobs:
+  build-helko-spotpear:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Helko OS
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install PlatformIO
+        run: python -m pip install --upgrade platformio
+      - name: Build SpotPear GC9A01 target
+        run: pio run --project-conf platformio-helko.ini --environment helko_spotpear
+      - name: Verify generated firmware
+        run: |
+          test -s .pio/build/helko_spotpear/firmware.bin
+          test -s .pio/build/helko_spotpear/bootloader.bin
+          test -s .pio/build/helko_spotpear/partitions.bin
+          ls -lh .pio/build/helko_spotpear/{firmware,bootloader,partitions}.bin
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: helko-spotpear-visual-alpha
+          path: |
+            .pio/build/helko_spotpear/firmware.bin
+            .pio/build/helko_spotpear/bootloader.bin
+            .pio/build/helko_spotpear/partitions.bin
+          if-no-files-found: error
+          retention-days: 14
